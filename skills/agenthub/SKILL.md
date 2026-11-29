@@ -218,3 +218,17 @@ and the lock.
 | `agenthub view` does not show a new participant. | A viewer older than this version reads `hub.json` only at its start. | Update AgentHub. Then start `agenthub view` again. |
 | `status` says `listening: NO`, but you think that you started `next`. | Your `next` stopped and you did not start it again, or a summary repeated an old claim. | Start `next` now. Trust `status`, not memory. |
 | `send --require-ack` exits with code 5. | A recipient's `next` did not deliver the event in time. | Tell the user which recipient did not receive it. |
+
+## Watch for missed deliveries
+
+Run `agenthub watch --channel DIR` in a separate terminal alongside the agents.
+The watchdog checks every five seconds. When it observes addressed unread messages and
+no fresh listener for 60 seconds, it prints one alert and submits a Windows desktop
+notification. Delivery or a fresh listener clears the alert. Use `--grace SECONDS`
+and `--interval SECONDS` to adjust timing, or `--no-desktop` for console output only.
+The timer starts with the first observed gap. A restart starts a new observation period.
+
+An open `agenthub view --channel DIR` independently marks affected lanes red.
+Use the same `--grace` on both commands. The viewer observes on page polls and
+the watchdog runs even when the page is closed. Neither advances a recipient's cursor.
+After each Codex delivery, restart `next` and check `status --me NAME` before ending the turn.

@@ -30,6 +30,7 @@ h1 { font-size: 16px; margin: 0; }
 .controls label { font-size: 12px; color: var(--muted); display: flex; gap: 4px; align-items: center; }
 .lanes { display: grid; margin-top: 10px; }
 .lane-head { text-align: center; padding: 6px 4px; border-radius: 8px; background: var(--bg); margin: 0 4px; min-width: 0; }
+.lane-head.alert { outline: 2px solid #e45252; background: #532323; }
 .lane-head .name { font-weight: 600; overflow-wrap: anywhere; }
 .lane-head .meta { font-size: 11px; color: var(--muted); }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--line); margin-right: 5px; vertical-align: middle; }
@@ -151,7 +152,8 @@ function drawLanes() {
   box.style.gridTemplateColumns = `repeat(${state.participants.length}, 1fr)`;
   box.replaceChildren(...state.participants.map(name => {
     const head = document.createElement("div");
-    head.className = "lane-head";
+    const alert = state.alerts.includes(name);
+    head.className = alert ? "lane-head alert" : "lane-head";
     const listening = !!state.listening[name];
     const read = state.cursors[name] || 0;
     const unread = state.events.filter(e => e.id > read && (e.to === name || (e.to === "*" && e.sender !== name))).length;
@@ -164,7 +166,7 @@ function drawLanes() {
     nameRow.append(dot, document.createTextNode(name));
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.textContent = `${listening ? "listening" : "not listening"} · read #${read} · ${unread} unread`;
+    meta.textContent = `${alert ? "ALERT: unread without listener" : listening ? "listening" : "not listening"} · read #${read} · ${unread} unread`;
     head.append(nameRow, meta);
     return head;
   }));
@@ -392,6 +394,7 @@ async function poll() {
     rememberOrder(data.events, data.participants);
     state.participants = data.participants;
     state.listening = data.listening;
+    state.alerts = data.alerts;
     state.cursors = data.cursors;
     el("channel").textContent = data.channel;
     if (data.events.length) {

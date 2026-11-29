@@ -22,6 +22,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import subprocess
+import time
 import os
 import sys
 import webbrowser
@@ -29,7 +32,8 @@ from pathlib import Path
 
 from . import __version__
 from .core import BROADCAST, CONFIG_NAME, Hub, HubConfig, HubError, PostRequest, Status
-from .viewer import DEFAULT_PORT, ViewerServer
+from .viewer import DEFAULT_PORT, ViewerServer, ViewerState
+from .watch import ALERT, DEFAULT_GRACE_S, DEFAULT_INTERVAL_S, DesktopAlert, Notice
 
 EXIT_OK = 0
 EXIT_ERROR = 2
@@ -60,13 +64,11 @@ class Cli:
     @staticmethod
     def describe(status: Status) -> list[str]:
         """The lines of a status report."""
-        if status.marker_age_s is None:
-            marker = "no marker"
-        else:
-            marker = f"marker {status.marker_age_s:.1f} s old"
+        marker = "no marker" if status.marker_age_s is None else f"marker {status.marker_age_s:.1f} s old"
         state = "yes" if status.listening else "NO"
         lines = [f"{status.name} listening: {state} ({marker})",
-                 f"{status.name} read position: #{status.cursor} of #{status.latest}; unread for {status.name}: {len(status.unread)}"]
+                 f"{status.name} read position: #{status.cursor} of #{status.latest}; "
+                 f"unread for {status.name}: {len(status.unread)}"]
         for event in status.unread[:STATUS_UNREAD_SHOWN]:
             lines.append("  " + event.summary())
         if len(status.unread) > STATUS_UNREAD_SHOWN:
@@ -124,9 +126,9 @@ class Cli:
         return EXIT_OK
 
     @staticmethod
-    def view(hub: Hub, port: int, open_browser: bool) -> int:
+    def view(hub: Hub, port: int, open_browser: bool, grace_s: float = DEFAULT_GRACE_S) -> int:
         """Serve the live view until Ctrl+C. @throws OSError when the port is taken."""
-        server = ViewerServer(hub, port)
+        server = ViewerServer(hub, port, grace_s)
         url = server.url()
         print(f"AgentHub view of {hub.channel} at {url} (read only; Ctrl+C stops it)", flush=True)
         if open_browser:
@@ -140,6 +142,28 @@ class Cli:
         return EXIT_OK
 
 
+def watch(hub: Hub, grace: float, interval: float, desktop: bool) -> int:
+    HubError.require(math.isfinite(interval) and interval > 0, "interval must be finite and positive")
+    state = ViewerState(hub, grace)
+    after = 0
+    print(f"Watching {hub.channel} (grace {grace:g} s, interval {interval:g} s)", flush=True)
+    try:
+        while True:
+            snapshot = state.snapshot(after)
+            after = snapshot["last_id"]
+            for record in snapshot["notices"]:
+                notice = Notice(**record)
+                print(notice.line(), flush=True)
+                if desktop and notice.kind == ALERT and DesktopAlert.available():
+                    try:
+                        DesktopAlert.show("AgentHub listener alert", notice.line())
+                    except (OSError, subprocess.SubprocessError) as error:
+                        print(f"Desktop notification failed: {error}", file=sys.stderr, flush=True)
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The argument parser of the commands."""
     parser = argparse.ArgumentParser(prog="agenthub")
@@ -148,7 +172,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     p_init = sub.add_parser("init")
     p_init.add_argument("channel", type=Path)
-    for name in ("send", "next", "status", "log", "view"):
+    for name in ("send", "next", "status", "log", "view", "watch"):
         p = sub.add_parser(name)
         p.add_argument("--channel", type=Path, default=os.environ.get(CHANNEL_ENV))
         if name in ("send", "next", "status"):
@@ -166,10 +190,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.choices["log"].add_argument("--last", type=int, default=DEFAULT_LOG_LAST)
     sub.choices["view"].add_argument("--port", type=int, default=DEFAULT_PORT)
     sub.choices["view"].add_argument("--no-browser", action="store_true")
+    for name in ("watch", "view"):
+        sub.choices[name].add_argument("--grace", type=float, default=DEFAULT_GRACE_S, metavar="SECONDS")
+    sub.choices["watch"].add_argument("--interval", type=float, default=DEFAULT_INTERVAL_S, metavar="SECONDS")
+    sub.choices["watch"].add_argument("--no-desktop", action="store_true")
     return parser
 
 
-def run(args: argparse.Namespace) -> int:
+def run(args: argparse.Namespace) -> int:  # noqa: PLR0911 -- one dispatch per command
     """Run the parsed command. @throws HubError on a broken rule or a missing channel."""
     if args.command == "init":
         return Cli.init(args.channel)
@@ -185,7 +213,9 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "next":
         return Cli.next(hub, args.me, args.timeout)
     if args.command == "view":
-        return Cli.view(hub, args.port, not args.no_browser)
+        return Cli.view(hub, args.port, not args.no_browser, args.grace)
+    if args.command == "watch":
+        return watch(hub, args.grace, args.interval, not args.no_desktop)
     return Cli.log(hub, args.last)
 
 

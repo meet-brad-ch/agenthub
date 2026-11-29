@@ -18,6 +18,8 @@ from urllib.parse import parse_qs, urlparse
 
 from .core import Event, Hub, HubError
 
+from .watch import DEFAULT_GRACE_S, Watchdog
+
 PAGE_PATH = Path(__file__).with_name("viewer.html")
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
@@ -88,10 +90,12 @@ class EventTail:
 class ViewerState:
     """Builds the JSON answer of /api/state from the channel."""
 
-    def __init__(self, hub: Hub) -> None:
+    def __init__(self, hub: Hub, grace_s: float = DEFAULT_GRACE_S) -> None:
         """@param hub the channel to show."""
         self.hub: Hub = hub
         self.tail: EventTail = EventTail(hub)
+        self.watchdog = Watchdog(grace_s)
+        self.snapshot_guard = threading.Lock()
 
     def snapshot(self, after: int) -> dict:
         """New events after `after` plus the live participant state.
@@ -99,6 +103,10 @@ class ViewerState:
         @param after the last event id the page has (0 = none).
         @throws HubError, OSError as EventTail.refresh and Hub.reload_config.
         """
+        with self.snapshot_guard:
+            return self._snapshot(after)
+
+    def _snapshot(self, after: int) -> dict:
         self.hub.reload_config()                  # a participant added to hub.json after the start is shown
         self.tail.refresh()
         names = sorted(self.hub.config.participants)
@@ -107,7 +115,15 @@ class ViewerState:
         events = [asdict(event) for event in new_events]
         last_id = len(self.tail.events)
         cursors = self.hub.cursors()
-        return {"channel": str(self.hub.channel), "participants": names, "listening": listening,
+        gaps = {}
+        for name in names:
+            if not listening[name]:
+                unread = [e for e in self.tail.after(cursors.get(name, 0)) if self.hub.addressed(e, name)]
+                if unread:
+                    gaps[name] = (len(unread), unread[0].summary())
+        notices = self.watchdog.observe(gaps)
+        return {"alerts": sorted(self.watchdog.alerts), "notices": [asdict(n) for n in notices],
+                "channel": str(self.hub.channel), "participants": names, "listening": listening,
                 "cursors": cursors, "last_id": last_id, "events": events}
 
 
@@ -163,9 +179,9 @@ class ViewerHandler(BaseHTTPRequestHandler):
 class ViewerServer(ThreadingHTTPServer):
     """The viewer server on 127.0.0.1, one thread per connection."""
 
-    def __init__(self, hub: Hub, port: int) -> None:
+    def __init__(self, hub: Hub, port: int, grace_s: float = DEFAULT_GRACE_S) -> None:
         """@param port the TCP port (0 = any free port). @throws OSError when the port is taken."""
-        self.state: ViewerState = ViewerState(hub)
+        self.state: ViewerState = ViewerState(hub, grace_s)
         super().__init__((HOST, port), ViewerHandler)
 
     def url(self) -> str:
