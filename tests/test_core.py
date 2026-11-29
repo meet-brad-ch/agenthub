@@ -143,23 +143,26 @@ def test_corrupt_log_is_rejected(hub):
 def test_status_reports_unread_and_no_marker(hub):
     hub.send(PostRequest("scientist", "message", "one"))
     hub.send(PostRequest("scientist", "message", "two"))
+    expected_ids = [1, 2]
     status = hub.status("engineer")
     assert not status.listening and status.marker_age_s is None
-    assert status.cursor == 0 and status.latest == 2 and [e.id for e in status.unread] == [1, 2]
+    assert status.cursor == 0 and status.latest == expected_ids[-1]
+    assert [e.id for e in status.unread] == expected_ids
     assert status.gap()  # events wait and nobody listens: the case that loses time
     hub.next("engineer", SHORT_TIMEOUT_S, io.StringIO())
     after = hub.status("engineer")
-    assert after.cursor == 2 and not after.unread and not after.gap()
+    assert after.cursor == expected_ids[-1] and not after.unread and not after.gap()
 
 
 def test_status_sees_a_waiting_next(hub):
     thread = threading.Thread(target=hub.next, args=("engineer", 3.0, io.StringIO()))
     thread.start()
-    deadline = time.monotonic() + 5
+    wait_s = 5
+    deadline = time.monotonic() + wait_s
     while not hub.listening("engineer") and time.monotonic() < deadline:
         time.sleep(0.02)
     status = hub.status("engineer")
-    assert status.listening and status.marker_age_s is not None and status.marker_age_s < 5
+    assert status.listening and status.marker_age_s is not None and status.marker_age_s < wait_s
     hub.send(PostRequest("scientist", "message", "wake"))
     thread.join(timeout=10)
 

@@ -132,3 +132,12 @@ def test_a_placeholder_name_does_not_replace_the_real_one(channel, tmp_path):
     transcript = _transcript_with(tmp_path, [(real, True), (placeholder, True)])
     out = _guard("Stop", transcript, _session())
     assert out["decision"] == "block" and "--me engineer" in out["reason"]
+
+
+
+def test_the_call_that_starts_the_listener_is_not_warned(channel, tmp_path):
+    transcript, session = _transcript(tmp_path, channel), _session()
+    start = {"command": f'agenthub {NEXT_WORD} --channel "{channel}" --me engineer', "run_in_background": True}
+    assert _guard("PostToolUse", transcript, session, tool_input=start) is None
+    # The next tool call within the start grace is not warned either (the marker may still be missing).
+    assert _guard("PostToolUse", transcript, session, tool_input={"command": "ls"}) is None

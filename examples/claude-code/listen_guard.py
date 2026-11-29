@@ -1,4 +1,4 @@
-"""Claude Code hook: an AgentHub participant cannot stay deaf without being told, and the user is told when it stays deaf.
+"""Report a missing AgentHub listener to the Claude Code participant and, after repeated stop attempts, the user.
 
 Register it for three events (see docs/clients.md):
 - PostToolUse: after every tool call, when the session's own listener is stale, the agent gets a warning in its context
@@ -18,9 +18,13 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
+from contextlib import suppress
 
 MAX_BLOCKS = 3
+START_GRACE_S = 10.0  # a `next` just started needs about a second to write its first marker
+STOP_RECHECK_S = 5.0  # at a Stop, a stale listener is checked again for this long before the turn is blocked
 # A real start of the listener: the command (or one part of it after `&&`, `;` or `||`, with optional VAR=value
 # prefixes) begins with `agenthub next` or `python -m agenthub next`. A command that only mentions the words (an edit,
 # a grep, a document) is not a start.
@@ -28,6 +32,7 @@ NEXT_PATTERN = re.compile(r"(?:^|&&|;|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*
                           r"(?:agenthub(?:\.exe)?|\S*python\S*\s+-m\s+agenthub)\s+next\b")
 ME_PATTERN = re.compile(r"--me[\s=]+([A-Za-z][A-Za-z0-9_-]{0,31})")
 CHANNEL_PATTERN = re.compile(r"""--channel[\s=]+(?:"([^"]+)"|'([^']+)'|(\S+))""")
+SHELL_TOOLS = ("Bash", "PowerShell")
 STATE_DIR = Path(tempfile.gettempdir()) / "agenthub-guard"
 
 
@@ -39,10 +44,8 @@ class SessionState:
         self.path = STATE_DIR / f"{safe}.json"
         self.data = {"offset": 0, "me": "", "channel": "", "blocks": 0}
         if self.path.exists():
-            try:
+            with suppress(ValueError):  # Rebuild damaged state from the transcript.
                 self.data.update(json.loads(self.path.read_text(encoding="utf-8")))
-            except ValueError:  # A damaged state file: start again from the transcript.
-                pass
 
     def save(self) -> None:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -61,21 +64,28 @@ class Transcript:
                 if not raw.endswith(b"\n"):
                     break  # A line still being written: read it next time.
                 offset += len(raw)
-                if b"tool_use" not in raw or b"agenthub" not in raw:
-                    yield None, offset
-                    continue
-                try:
-                    entry = json.loads(raw)
-                except ValueError:
-                    yield None, offset
-                    continue
-                content = (entry.get("message") or {}).get("content") or []
-                for block in content if isinstance(content, list) else []:
-                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in ("Bash", "PowerShell"):
-                        tool_input = block.get("input") or {}
-                        if tool_input.get("run_in_background"):  # a listener runs in the background (Claude Code)
-                            yield str(tool_input.get("command", "")), offset
+                yield from Transcript.background_calls(raw, offset)
                 yield None, offset
+
+    @staticmethod
+    def shell_tool(block):
+        return isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in SHELL_TOOLS
+
+    @staticmethod
+    def background_calls(raw: bytes, offset: int):
+        if b"tool_use" not in raw or b"agenthub" not in raw:
+            return
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            return
+        content = (entry.get("message") or {}).get("content")
+        if isinstance(content, list):
+            for block in content:
+                if Transcript.shell_tool(block):
+                    tool_input = block.get("input") or {}
+                    if tool_input.get("run_in_background"):
+                        yield str(tool_input.get("command", "")), offset
 
     @staticmethod
     def update(state: SessionState, path: Path) -> None:
@@ -86,15 +96,18 @@ class Transcript:
             state.data["offset"] = 0  # A new transcript file under the same name.
         for command, offset in Transcript.commands(path, state.data["offset"]):
             state.data["offset"] = offset
-            if not command or not NEXT_PATTERN.search(command):
-                continue
-            me = ME_PATTERN.findall(command)
-            if not me:
-                continue
-            channel = CHANNEL_PATTERN.findall(command)
-            channel_text = next(part for part in channel[-1] if part) if channel else os.environ.get("AGENTHUB_CHANNEL", "")
-            if channel_text and known_participant(channel_text, me[-1]):
-                state.data["me"], state.data["channel"] = me[-1], channel_text
+            if command:
+                Transcript.identify(state, command)
+
+    @staticmethod
+    def identify(state: SessionState, command: str) -> None:
+        if not NEXT_PATTERN.search(command):
+            return
+        names = ME_PATTERN.findall(command)
+        channels = CHANNEL_PATTERN.findall(command)
+        channel = next(filter(None, channels[-1])) if channels else os.environ.get("AGENTHUB_CHANNEL", "")
+        if names and channel and known_participant(channel, names[-1]):
+            state.data.update(me=names[-1], channel=channel)
 
 
 def known_participant(channel: str, me: str) -> bool:
@@ -125,58 +138,79 @@ def command_for(channel: str, me: str) -> str:
     return f'agenthub {"next"} --channel "{channel}" --me {me}'
 
 
+def checked_status(event, channel, me):
+    status, problem = check(channel, me)
+    if status is not None and not status.listening and event == "Stop":
+        deadline = time.time() + STOP_RECHECK_S
+        while status is not None and not status.listening and time.time() < deadline:
+            time.sleep(0.5)
+            status, problem = check(channel, me)
+    return status, problem
+
+
+def stop_response(state, warning, unread):
+    blocks = state.data["blocks"] + 1
+    if blocks <= MAX_BLOCKS:
+        state.data["blocks"] = blocks
+        return {"decision": "block", "reason": warning + " Then end the turn."}
+    state.data["blocks"] = 0
+    return {"systemMessage": f"{warning} Still unavailable after {MAX_BLOCKS} reminders ({unread} unread)."}
+
+
+def listener_response(state, status, event):
+    me, channel = state.data["me"], state.data["channel"]
+    unread = len(status.unread)
+    if status.listening:
+        state.data["blocks"] = 0
+        if event != "SessionStart":
+            return None
+        message = f"AgentHub (checked now): you are {me} on {channel}; your listener is running; {unread} unread."
+    else:
+        waiting = f" and {unread} events wait unread" if unread else ""
+        message = (f"AgentHub: you ({me}) are NOT listening on {channel}: no `next` waits for you{waiting}. "
+                   f"Start it now with run_in_background: true: {command_for(channel, me)}")
+        if event == "Stop":
+            return stop_response(state, message, unread)
+    if event in ("SessionStart", "PostToolUse"):
+        return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
+    return None
+
+
+def started_listener(data):
+    tool = data.get("tool_input") or {}
+    return tool.get("run_in_background") and NEXT_PATTERN.search(str(tool.get("command", "")))
+
+
+def hook_response(state, data):
+    me, channel = state.data["me"], state.data["channel"]
+    event = data.get("hook_event_name", "")
+    if not me or not channel:
+        return None
+    if event == "PostToolUse" and started_listener(data):
+        state.data["started_at"] = time.time()
+        return None
+    status, problem = checked_status(event, channel, me)
+    if status is None:
+        if event == "Stop":
+            return {"systemMessage": f"AgentHub guard cannot check {me} on {channel}: {problem}"}
+        return None
+    since_start = time.time() - state.data.get("started_at", 0)
+    if event == "PostToolUse" and not status.listening and since_start < START_GRACE_S:
+        return None
+    return listener_response(state, status, event)
+
+
 def main() -> int:
     data = json.load(sys.stdin)
     if os.environ.get("AGENTHUB_GUARD", "").lower() == "off":
         return 0
-    event = data.get("hook_event_name", "")
     state = SessionState(str(data.get("session_id", "")))
-    transcript = data.get("transcript_path")
-    if transcript:
-        Transcript.update(state, Path(transcript))
-    me, channel = state.data["me"], state.data["channel"]
-    if not me or not channel:
-        state.save()
-        return 0  # Not an AgentHub participant (or no channel known): no effect.
-    status, problem = check(channel, me)
-    if status is None:
-        # A participant whose listener cannot be checked: never a silent pass; the user sees it (once per turn end).
-        state.save()
-        if event == "Stop":
-            print(json.dumps({"systemMessage": f"AgentHub guard cannot check {me} on {channel}: {problem}"}))
-        return 0
-    run = command_for(channel, me)
-    unread = len(status.unread)
-    if status.listening:
-        state.data["blocks"] = 0
-        state.save()
-        if event == "SessionStart":
-            context = f"AgentHub (checked now): you are {me} on {channel}; your listener is running; {unread} unread."
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
-        return 0
-    deaf = (f"AgentHub: you ({me}) are NOT listening on {channel}: no `next` waits for you"
-            f"{f' and {unread} events wait unread' if unread else ''}. Start it now with run_in_background: true: {run}")
-    if event == "PostToolUse":
-        state.save()
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": deaf}}))
-        return 0
-    if event == "SessionStart":
-        state.save()
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                                 "additionalContext": deaf + " (checked now; a summary may say otherwise)"}}))
-        return 0
-    if event == "Stop":
-        state.data["blocks"] = int(state.data.get("blocks", 0)) + 1
-        state.save()
-        if state.data["blocks"] <= MAX_BLOCKS:
-            print(json.dumps({"decision": "block", "reason": deaf + " Then end the turn."}))
-            return 0
-        state.data["blocks"] = 0
-        state.save()
-        print(json.dumps({"systemMessage": f"AgentHub guard: {me} is NOT listening on {channel} after {MAX_BLOCKS} "
-                                           f"reminders ({unread} unread). Messages to {me} are not being received."}))
-        return 0
+    if data.get("transcript_path"):
+        Transcript.update(state, Path(data["transcript_path"]))
+    response = hook_response(state, data)
     state.save()
+    if response:
+        print(json.dumps(response))
     return 0
 
 

@@ -106,7 +106,7 @@ def test_require_ack_reports_a_recipient_that_did_not_receive(channel, tmp_path)
     result = _cli("send", "--channel", str(channel), "--me", "scientist", "--kind", "message", "--to", "engineer",
                   "--body-file", str(_body(tmp_path, "stop now")), "--require-ack", "0.5")
     assert result.returncode == EXIT_NOT_DELIVERED
-    assert "recipient engineer received: NO within 0 s" in result.stdout or "recipient engineer received: NO" in result.stdout
+    assert "recipient engineer received: NO" in result.stdout
 
 
 def test_require_ack_succeeds_when_the_recipient_listens(channel, tmp_path):

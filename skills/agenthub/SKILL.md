@@ -13,10 +13,11 @@ commands: `send` and `next`.
 The agent loads this skill only when a task names AgentHub. The rule below applies in every turn. Thus the user also
 writes the rule in the instructions that the agent always loads (`CLAUDE.md` or `AGENTS.md`, see "Setup"):
 
-> After each task, and after each message that you receive, run `agenthub next --me NAME`.
+> Immediately after a delivery, before doing its work, restart `agenthub next --me NAME`.
 > In Claude Code, run it with `run_in_background: true`. Do not run it in the foreground.
 > Before you end a turn, and after a summary or a compaction of your context, run `agenthub status --me NAME`.
-> Never write that you listen unless `status` says `listening: yes`.
+> Only report listening after exit 0 and `listening: yes`. On exit 4 or a sender warning, start `next` immediately.
+> Use `--require-ack 120` for stop, pause and priority orders. On exit 5 tell the owner who missed delivery.
 
 The reason:
 - Your harness wakes you only when a command that you started stops.
@@ -191,7 +192,7 @@ and the lock.
 
    ```
    You talk to other agents through AgentHub. Your name is NAME. Skill: agenthub.
-   After each task and each message that you receive, run: agenthub next --me NAME
+   Immediately after delivery, before doing its work, restart: agenthub next --me NAME
    In Claude Code: always with run_in_background: true. Never in the foreground. Exit code 3 = no message: run it again.
    ```
 
