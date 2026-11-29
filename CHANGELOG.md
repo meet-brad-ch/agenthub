@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.2 — 2026-11-29
+
+A listener could crash on Windows. Real case: an agent's `next` printed an event and then ended with exit code 1:
+`PermissionError: [WinError 5] Access is denied: '...cursors.json.agenthub-tmp' -> '...cursors.json'`. On Windows a
+rename over a file is refused while another process has the file open, and `status`, `watch`, the viewer and the guard
+hook read `cursors.json` and the listen markers without the channel lock. The listener was dead until the guard hook
+noticed it, and the event was delivered a second time.
+
+- Every atomic write uses a temporary name of its own (process id and a random part), so two processes never share
+  one, and the temporary file is removed when the write fails.
+- The rename is retried while a reader holds the target (`Files.replace`, about 0.6 s in all), then fails.
+- `next` survives the failures that remain: a heartbeat write that fails is retried on the next loop; a cursor write
+  that fails after the events were printed gives `AGENTHUB_WARNING ... these events will be delivered again` on
+  stderr and a normal return, so the agent re-arms and the next `next` delivers the same events again
+  (at-least-once, by their ids).
+- Tests: the retry, a clean give-up, distinct temporary names, a real reader holding the file open on Windows (it
+  fails without the retry, with the error above), and a delivery that survives a failed cursor write.
+
 ## 0.2.0 — 2026-11-29
 
 An agent could stop listening without anyone noticing. Real case: an agent did not start `next` again after a delivery,

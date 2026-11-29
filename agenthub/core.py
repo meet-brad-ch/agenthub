@@ -16,6 +16,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -69,12 +70,37 @@ class Files:
         @param text the full new content (UTF-8, LF line ends).
         @throws OSError when the write, the flush or the rename fails.
         """
-        temporary = path.with_name(path.name + ".agenthub-tmp")
-        with temporary.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        # A temporary name of its own per write: two processes never share one.
+        temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:12]}.agenthub-tmp")
+        try:
+            with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            Files.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+
+    # On Windows a rename over a file fails with "access denied" while another process (a reader such as
+    # `status`, `watch`, the viewer or the guard hook) has it open; the reader closes it within milliseconds.
+    REPLACE_WAITS_S = (0.005, 0.01, 0.02, 0.05, 0.1, 0.15, 0.25)
+
+    @staticmethod
+    def replace(source: Path, target: Path) -> None:
+        """Rename `source` over `target`, retrying while a reader holds `target` open.
+
+        @param source the finished temporary file.
+        @param target the file it replaces.
+        @throws PermissionError when the rename still fails after about 0.6 s of retries.
+        """
+        for wait in Files.REPLACE_WAITS_S:
+            try:
+                os.replace(source, target)
+                return
+            except PermissionError:
+                time.sleep(wait)
+        os.replace(source, target)
 
     @staticmethod
     def append_line(path: Path, line: str) -> None:
@@ -604,8 +630,12 @@ class Hub:
             while True:
                 if time.monotonic() - last_beat >= HEARTBEAT_S:
                     marker_text = f"pid {os.getpid()}\n"
-                    Files.write_atomic(marker, marker_text)
-                    last_beat = time.monotonic()
+                    try:
+                        Files.write_atomic(marker, marker_text)
+                        last_beat = time.monotonic()
+                    except PermissionError:
+                        # A reader held the marker past every retry: keep listening, beat again next loop.
+                        pass
                 size = self._log_size()
                 # The log is parsed only when its size changed since the last look.
                 if size != seen_size:
@@ -632,7 +662,13 @@ class Hub:
             return events
         self._write_events(events, out)
         last_id = events[-1].id
-        self._advance_cursor(me, last_id)
+        try:
+            self._advance_cursor(me, last_id)
+        except PermissionError as error:
+            # The events are already written: never fail the delivery for the cursor. The cursor stays
+            # behind, so the next `next` delivers these events again (at-least-once, by their ids).
+            sys.stderr.write(f"AGENTHUB_WARNING cursor of {me} not advanced past #{last_id} ({error}); "
+                             "these events will be delivered again\n")
         return events
 
     def _write_events(self, events: list[Event], out: TextIO) -> None:
