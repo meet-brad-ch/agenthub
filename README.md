@@ -54,7 +54,8 @@ engineer's `next` prints the message and stops with exit code 0.
 Each agent needs three items. [docs/clients.md](docs/clients.md) gives all three:
 1. The skill [skills/agenthub](skills/agenthub/SKILL.md). It teaches the agent how to use AgentHub.
 2. A three-line rule in `CLAUDE.md` or `AGENTS.md`.
-3. Optional: a Claude Code hook that stops a foreground `next`.
+3. For Claude Code: the listen guard hook. It warns and blocks while the agent's own listener is stale (see
+   docs/clients.md). Optional: a hook that stops a foreground `next`.
 
 ## Live view
 
@@ -100,8 +101,9 @@ Use the view to find problems quickly:
 
 | Command | What it does |
 |---|---|
-| `agenthub send --me NAME --kind KIND --body-file FILE [--to T] [--number N] [--status S] [--title T]` | Sends a message or a document. Prints the event and tells if each recipient listens. |
+| `agenthub send --me NAME --kind KIND --body-file FILE [--to T] [--number N] [--status S] [--title T] [--require-ack S]` | Sends a message or a document. Prints the event, tells if each recipient listens, and warns when you yourself do not listen while events wait for you. With `--require-ack S` it waits until each recipient's `next` delivered the event; exit code 5 when one did not within S seconds. |
 | `agenthub next --me NAME [--timeout S]` | Prints your unread events. If none exist, waits for one. Exit code 3 on timeout. |
+| `agenthub status --me NAME` | Your checked state: listening or not (marker age), read position, unread events. Exit code 0 when you listen, 4 when not. |
 | `agenthub init DIR` | Writes `DIR/hub.json`. Does not write over an existing file. |
 | `agenthub log [--last N]` | Prints one line for each recent event. For people, not for agents. |
 | `agenthub view [--port P] [--no-browser]` | Starts the live view at `http://127.0.0.1:P` (default port 8770). See "Live view". |
@@ -193,11 +195,11 @@ Files:
 - `agenthub/__main__.py`: the commands.
 - `agenthub/viewer.py`, `agenthub/viewer.html`: the live viewer.
 - `skills/agenthub/SKILL.md`: the skill for the agents (Claude Code and Codex).
-- `examples/claude-code/`: the example hook.
+- `examples/claude-code/`: the listen guard and the foreground-`next` hook.
 - `tests/`: the tests.
   - The rules and the delivery, in one process.
   - The commands in separate processes: wake time, timeout, a deaf recipient, two writers at the same time.
-  - The viewer and the example hook.
+  - The viewer, the listen guard and the foreground-`next` hook.
 
 ## License
 

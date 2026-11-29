@@ -301,11 +301,35 @@ class Event:
 
 
 @dataclass(frozen=True)
+class Status:
+    """What a participant can check about itself, instead of believing it (an agent that says "listening" without
+    this check can be wrong: it forgot to start `next` again, or a summary repeated an old claim).
+
+    listening: its `next` waits now (the marker is fresh). marker_age_s: seconds since the marker was refreshed, None
+    when there is no marker. cursor: the id of the last event delivered to it. latest: the id of the newest event.
+    unread: the events for it after its cursor.
+    """
+
+    name: str
+    listening: bool
+    marker_age_s: float | None
+    cursor: int
+    latest: int
+    unread: tuple[Event, ...]
+
+    def gap(self) -> bool:
+        """True when events wait for this participant and it does not listen: the case that loses time."""
+        return bool(self.unread) and not self.listening
+
+
+@dataclass(frozen=True)
 class SendResult:
-    """The stored event and whether each recipient was waiting in `next` at the time of sending."""
+    """The stored event, whether each recipient was waiting in `next` at the time of sending, and the sender's own
+    status (so a sender that does not listen and has unread events is told so)."""
 
     event: Event
     listening: dict[str, bool]
+    sender_status: Status | None = None
 
 
 class Hub:
@@ -450,11 +474,13 @@ class Hub:
             event_line = json.dumps(asdict(event), ensure_ascii=False)
             Files.append_line(self.events_path, event_line)
         listening: dict[str, bool] = {}
-        for name in self.config.participants:
-            is_recipient = name != request.sender and request.to in (name, BROADCAST)
-            if is_recipient:
-                listening[name] = self.listening(name)
-        return SendResult(event=event, listening=listening)
+        for name in self.recipients(event):
+            listening[name] = self.listening(name)
+        return SendResult(event=event, listening=listening, sender_status=self.status(request.sender))
+
+    def recipients(self, event: Event) -> list[str]:
+        """The participants that `event` is addressed to."""
+        return [name for name in self.config.participants if self.addressed(event, name)]
 
     def _check_header(self, request: PostRequest) -> None:
         """Check sender permission, recipient, title and status. @throws HubError on a defect."""
@@ -509,14 +535,52 @@ class Hub:
 
     # ----- receiving -------------------------------------------------------------------------
 
-    def listening(self, name: str) -> bool:
-        """True while `name` waits in `next` (its marker was refreshed within LISTEN_STALE_S)."""
+    def marker_age(self, name: str) -> float | None:
+        """Seconds since the listening marker of `name` was refreshed, or None when there is no marker."""
         marker = self.state / f"{LISTEN_PREFIX}{name}"
         try:
-            age = time.time() - marker.stat().st_mtime
+            return max(0.0, time.time() - marker.stat().st_mtime)
         except FileNotFoundError:  # No marker: nobody waits.
-            return False
-        return age <= LISTEN_STALE_S
+            return None
+
+    def listening(self, name: str) -> bool:
+        """True while `name` waits in `next` (its marker was refreshed within LISTEN_STALE_S)."""
+        age = self.marker_age(name)
+        return age is not None and age <= LISTEN_STALE_S
+
+    def status(self, me: str) -> Status:
+        """The checked state of `me`: listening, marker age, cursor, newest event id and unread events.
+        @throws HubError for an unknown participant."""
+        self.participant(me)
+        age = self.marker_age(me)
+        events = self.events()
+        cursor = self.cursors().get(me, 0)
+        unread = tuple(e for e in events[cursor:] if self.addressed(e, me))
+        latest = events[-1].id if events else 0
+        return Status(name=me, listening=age is not None and age <= LISTEN_STALE_S, marker_age_s=age,
+                      cursor=cursor, latest=latest, unread=unread)
+
+    def delivered(self, name: str, event_id: int) -> bool:
+        """True when `next` of `name` has delivered the event `event_id` (its cursor is at or past it)."""
+        return self.cursors().get(name, 0) >= event_id
+
+    def wait_delivered(self, event: Event, timeout_s: float) -> dict[str, bool]:
+        """Wait until every recipient of `event` has received it through `next`, or `timeout_s` passes.
+
+        @param event a stored event.
+        @param timeout_s the longest wait in seconds, >= 0.
+        @returns recipient name -> received.
+        @throws HubError when timeout_s < 0.
+        """
+        HubError.require(timeout_s >= 0, "the acknowledgement timeout must be >= 0")
+        names = self.recipients(event)
+        deadline = time.monotonic() + timeout_s
+        # Ends when every recipient has it or the deadline passes.
+        while True:
+            received = {name: self.delivered(name, event.id) for name in names}
+            if all(received.values()) or time.monotonic() >= deadline:
+                return received
+            time.sleep(POLL_S)
 
     def next(self, me: str, timeout_s: float, out: TextIO) -> list[Event]:
         """Deliver the unread events of `me`: write them to `out`, then move the cursor past them.

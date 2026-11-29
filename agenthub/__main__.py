@@ -1,8 +1,13 @@
 """AgentHub command line. Every agent uses only `send` and `next`.
 
 python -m agenthub send --channel DIR --me NAME --kind KIND --body-file FILE
-                        [--to T] [--number N] [--status S] [--title T]
-    Post a message or a document (task, response, ...). Prints the event and whether each recipient is listening.
+                        [--to T] [--number N] [--status S] [--title T] [--require-ack SECONDS]
+    Post a message or a document (task, response, ...). Prints the event, whether each recipient is listening, and a
+    WARNING when the sender itself has unread events and does not listen. With --require-ack it waits until every
+    recipient's `next` has delivered the event; exit 5 when one has not within SECONDS.
+python -m agenthub status --channel DIR --me NAME
+    The checked state of NAME: listening or not (marker age), read position, unread events. Exit 0 when NAME
+    listens, 4 when not. Use it instead of believing "I am listening".
 python -m agenthub next --channel DIR --me NAME [--timeout S]
     Print the unread messages for NAME and exit 0. When there are none, wait until one arrives.
     Exit 3 when nothing arrived within --timeout seconds (default 3000): run it again.
@@ -23,12 +28,15 @@ import webbrowser
 from pathlib import Path
 
 from . import __version__
-from .core import BROADCAST, CONFIG_NAME, Hub, HubConfig, HubError, PostRequest
+from .core import BROADCAST, CONFIG_NAME, Hub, HubConfig, HubError, PostRequest, Status
 from .viewer import DEFAULT_PORT, ViewerServer
 
 EXIT_OK = 0
 EXIT_ERROR = 2
 EXIT_NO_MESSAGE = 3
+EXIT_NOT_LISTENING = 4
+EXIT_NOT_DELIVERED = 5
+STATUS_UNREAD_SHOWN = 10
 DEFAULT_TIMEOUT_S = 3000.0
 DEFAULT_LOG_LAST = 20
 CHANNEL_ENV = "AGENTHUB_CHANNEL"
@@ -50,14 +58,52 @@ class Cli:
         return EXIT_OK
 
     @staticmethod
-    def send(hub: Hub, request: PostRequest) -> int:
-        """Post `request`; print the event summary and the listening state of each recipient."""
+    def describe(status: Status) -> list[str]:
+        """The lines of a status report."""
+        if status.marker_age_s is None:
+            marker = "no marker"
+        else:
+            marker = f"marker {status.marker_age_s:.1f} s old"
+        state = "yes" if status.listening else "NO"
+        lines = [f"{status.name} listening: {state} ({marker})",
+                 f"{status.name} read position: #{status.cursor} of #{status.latest}; unread for {status.name}: {len(status.unread)}"]
+        for event in status.unread[:STATUS_UNREAD_SHOWN]:
+            lines.append("  " + event.summary())
+        if len(status.unread) > STATUS_UNREAD_SHOWN:
+            lines.append(f"  ... and {len(status.unread) - STATUS_UNREAD_SHOWN} more")
+        return lines
+
+    @staticmethod
+    def status(hub: Hub, me: str) -> int:
+        """Print the checked state of `me`. Exit 0 when it listens, 4 when not."""
+        status = hub.status(me)
+        for line in Cli.describe(status):
+            print(line)
+        if status.gap():
+            print(f"WARNING: {me} does not listen and {len(status.unread)} events wait: run `next` now")
+        return EXIT_OK if status.listening else EXIT_NOT_LISTENING
+
+    @staticmethod
+    def send(hub: Hub, request: PostRequest, require_ack_s: float | None = None) -> int:
+        """Post `request`; print the event summary, the listening state of each recipient, a warning when the sender
+        itself does not listen while events wait for it, and (with `require_ack_s`) whether each recipient received
+        the event through `next` within that time (exit 5 when one did not)."""
         result = hub.send(request)
         print(result.event.summary())
         for name, listening in result.listening.items():
             state = "yes" if listening else "NO (it will see the message when it next runs `next`)"
             print(f"recipient {name} listening: {state}")
-        return EXIT_OK
+        own = result.sender_status
+        if own is not None and own.gap():
+            print(f"WARNING: you ({own.name}) do not listen and {len(own.unread)} events wait for you; run `next` now:")
+            for event in own.unread[:STATUS_UNREAD_SHOWN]:
+                print("  " + event.summary())
+        if require_ack_s is None:
+            return EXIT_OK
+        received = hub.wait_delivered(result.event, require_ack_s)
+        for name, got in received.items():
+            print(f"recipient {name} received: {'yes' if got else f'NO within {require_ack_s:.0f} s'}")
+        return EXIT_OK if all(received.values()) else EXIT_NOT_DELIVERED
 
     @staticmethod
     def next(hub: Hub, me: str, timeout_s: float) -> int:
@@ -102,10 +148,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     p_init = sub.add_parser("init")
     p_init.add_argument("channel", type=Path)
-    for name in ("send", "next", "log", "view"):
+    for name in ("send", "next", "status", "log", "view"):
         p = sub.add_parser(name)
         p.add_argument("--channel", type=Path, default=os.environ.get(CHANNEL_ENV))
-        if name in ("send", "next"):
+        if name in ("send", "next", "status"):
             p.add_argument("--me", required=True)
     p_send = sub.choices["send"]
     p_send.add_argument("--kind", required=True)
@@ -114,6 +160,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--number", type=int, default=0)
     p_send.add_argument("--status", default="")
     p_send.add_argument("--title", default="")
+    p_send.add_argument("--require-ack", type=float, default=None, metavar="SECONDS",
+                        help="wait until every recipient's `next` has delivered the event; exit 5 when one has not")
     sub.choices["next"].add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S)
     sub.choices["log"].add_argument("--last", type=int, default=DEFAULT_LOG_LAST)
     sub.choices["view"].add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -131,7 +179,9 @@ def run(args: argparse.Namespace) -> int:
         body = args.body_file.read_text(encoding="utf-8")
         request = PostRequest(sender=args.me, kind=args.kind, body=body, to=args.to, number=args.number,
                               status=args.status, title=args.title)
-        return Cli.send(hub, request)
+        return Cli.send(hub, request, args.require_ack)
+    if args.command == "status":
+        return Cli.status(hub, args.me)
     if args.command == "next":
         return Cli.next(hub, args.me, args.timeout)
     if args.command == "view":

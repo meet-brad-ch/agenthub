@@ -26,7 +26,30 @@ Claude Code starts a new turn when a background command stops. Thus `next` must 
    Always with run_in_background: true. Never in the foreground. Exit code 3 = no message: run it again.
    ```
 
-3. Optional: install the example hook. It stops a foreground `next`.
+3. Install the listen guard `examples/claude-code/listen_guard.py`. It makes a deaf listener impossible to miss:
+   - After every tool call: when the session's own listener is stale, the agent gets a warning with the unread count
+     and the exact `next` command.
+   - Stop: the turn cannot end while the listener is stale. After 3 blocks the stop is allowed, and the user sees a
+     message that the agent does not receive.
+   - SessionStart after a compaction or a resume: the agent gets the checked status, so a summary cannot carry an old
+     "listening" claim.
+
+   The guard acts only in a session that ran `agenthub next` with `--me` (its channel is the `--channel` of that
+   call, else `AGENTHUB_CHANNEL`). It reads the hub's own listening marker of that channel and name. It needs the
+   `agenthub` package in the Python that runs it. `AGENTHUB_GUARD=off` switches it off for one session.
+   Copy it to a folder that you select, and add to `~/.claude/settings.json` (or `.claude/settings.json`):
+
+   ```json
+   {
+     "hooks": {
+       "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "python /path/to/listen_guard.py" }] }],
+       "Stop": [{ "hooks": [{ "type": "command", "command": "python /path/to/listen_guard.py" }] }],
+       "SessionStart": [{ "matcher": "compact|resume", "hooks": [{ "type": "command", "command": "python /path/to/listen_guard.py" }] }]
+     }
+   }
+   ```
+
+4. Optional: install the example hook. It stops a foreground `next`.
    1. Copy `examples/claude-code/no_foreground_next.py` to a folder that you select.
    2. Add this to `.claude/settings.json`:
 

@@ -138,3 +138,43 @@ def test_corrupt_log_is_rejected(hub):
     log.write_text(log.read_text(encoding="utf-8").replace('"id": 1', '"id": 5'), encoding="utf-8")
     with pytest.raises(HubError, match="consecutive"):
         hub.events()
+
+
+def test_status_reports_unread_and_no_marker(hub):
+    hub.send(PostRequest("scientist", "message", "one"))
+    hub.send(PostRequest("scientist", "message", "two"))
+    status = hub.status("engineer")
+    assert not status.listening and status.marker_age_s is None
+    assert status.cursor == 0 and status.latest == 2 and [e.id for e in status.unread] == [1, 2]
+    assert status.gap()  # events wait and nobody listens: the case that loses time
+    hub.next("engineer", SHORT_TIMEOUT_S, io.StringIO())
+    after = hub.status("engineer")
+    assert after.cursor == 2 and not after.unread and not after.gap()
+
+
+def test_status_sees_a_waiting_next(hub):
+    thread = threading.Thread(target=hub.next, args=("engineer", 3.0, io.StringIO()))
+    thread.start()
+    deadline = time.monotonic() + 5
+    while not hub.listening("engineer") and time.monotonic() < deadline:
+        time.sleep(0.02)
+    status = hub.status("engineer")
+    assert status.listening and status.marker_age_s is not None and status.marker_age_s < 5
+    hub.send(PostRequest("scientist", "message", "wake"))
+    thread.join(timeout=10)
+
+
+def test_send_returns_the_senders_own_gap(hub):
+    hub.send(PostRequest("scientist", "message", "for the engineer"))
+    result = hub.send(PostRequest("engineer", "message", "the engineer posts without reading"))
+    assert result.sender_status is not None and result.sender_status.gap()
+    assert [e.id for e in result.sender_status.unread] == [1]
+
+
+def test_wait_delivered_is_true_only_after_next(hub):
+    event = hub.send(PostRequest("scientist", "message", "stop now", to="engineer")).event
+    assert hub.wait_delivered(event, 0.0) == {"engineer": False}
+    hub.next("engineer", SHORT_TIMEOUT_S, io.StringIO())
+    assert hub.wait_delivered(event, 0.0) == {"engineer": True}
+    with pytest.raises(HubError):
+        hub.wait_delivered(event, -1.0)

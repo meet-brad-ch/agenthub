@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-11-29
+
+An agent could stop listening without anyone noticing. Real case: an agent did not start `next` again after a delivery,
+then said "listening" without a check; about 260 messages, among them the owner's stop order, waited unread. Now the
+gap is checked by the hub, not by the agent's memory, and a sender can know that an order arrived.
+
+- New command `agenthub status --me NAME`: listening or not (with the marker age), read position, unread events.
+  Exit code 0 when NAME listens, 4 when not.
+- `send` prints a WARNING when the sender itself does not listen while events wait for it, with their lines.
+- `send --require-ack SECONDS`: after storing the event, wait until every recipient's `next` has delivered it; print
+  `received: yes` or `NO` per recipient; exit code 5 when one did not.
+- New Claude Code hook `examples/claude-code/listen_guard.py` (PostToolUse, Stop, SessionStart): a warning after every
+  tool call while the session's own listener is stale, no end of turn while it is stale (the user is told after 3
+  blocks), and the checked status after a compaction.
+- New in the library: `Hub.status()`, `Hub.marker_age()`, `Hub.delivered()`, `Hub.wait_delivered()`,
+  `Hub.recipients()`, the `Status` record; `SendResult.sender_status`.
+- The skill: check, do not believe (`status` before ending a turn and after a compaction), `--require-ack` for orders
+  that must arrive, the listen guard in the setup.
+
+Also in 0.2.0 (made after 0.1.0, not released before):
 
 - `view` reads `hub.json` again when the file changes. A participant that is added while the viewer runs now appears
   without a restart. A broken `hub.json` gives an error answer (HTTP 500 with the message) and does not show stale data.

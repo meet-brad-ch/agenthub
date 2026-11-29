@@ -76,3 +76,47 @@ def test_version_prints_the_package_version():
     result = _cli("--version")
     assert result.returncode == 0
     assert result.stdout.strip() == expected
+
+
+EXIT_NOT_LISTENING = 4
+EXIT_NOT_DELIVERED = 5
+
+
+def test_status_exit_code_and_unread_list(channel, tmp_path):
+    _cli("send", "--channel", str(channel), "--me", "scientist", "--kind", "message",
+         "--body-file", str(_body(tmp_path, "read me")), "--title", "order")
+    result = _cli("status", "--channel", str(channel), "--me", "engineer")
+    assert result.returncode == EXIT_NOT_LISTENING
+    assert "engineer listening: NO (no marker)" in result.stdout
+    assert "unread for engineer: 1" in result.stdout and "message order" in result.stdout
+    assert "WARNING: engineer does not listen" in result.stdout
+
+
+def test_send_warns_a_sender_that_does_not_listen(channel, tmp_path):
+    _cli("send", "--channel", str(channel), "--me", "scientist", "--kind", "message",
+         "--body-file", str(_body(tmp_path, "an order")), "--title", "stop")
+    reply = _cli("send", "--channel", str(channel), "--me", "engineer", "--kind", "message",
+                 "--body-file", str(_body(tmp_path, "unrelated news")))
+    assert reply.returncode == 0
+    assert "WARNING: you (engineer) do not listen and 1 events wait for you" in reply.stdout
+    assert "message stop" in reply.stdout
+
+
+def test_require_ack_reports_a_recipient_that_did_not_receive(channel, tmp_path):
+    result = _cli("send", "--channel", str(channel), "--me", "scientist", "--kind", "message", "--to", "engineer",
+                  "--body-file", str(_body(tmp_path, "stop now")), "--require-ack", "0.5")
+    assert result.returncode == EXIT_NOT_DELIVERED
+    assert "recipient engineer received: NO within 0 s" in result.stdout or "recipient engineer received: NO" in result.stdout
+
+
+def test_require_ack_succeeds_when_the_recipient_listens(channel, tmp_path):
+    command = [sys.executable, "-m", "agenthub", "next", "--channel", str(channel), "--me", "engineer",
+               "--timeout", "30"]
+    receiver = subprocess.Popen(command, cwd=REPO, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    deadline = time.monotonic() + 10
+    while not Hub(channel).listening("engineer") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    sent = _cli("send", "--channel", str(channel), "--me", "scientist", "--kind", "message", "--to", "engineer",
+                "--body-file", str(_body(tmp_path, "stop now")), "--require-ack", "10")
+    receiver.communicate(timeout=30)
+    assert sent.returncode == 0 and "recipient engineer received: yes" in sent.stdout
