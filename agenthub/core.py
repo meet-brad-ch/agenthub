@@ -103,6 +103,21 @@ class Files:
         os.replace(source, target)
 
     @staticmethod
+    def remove(path: Path) -> None:
+        """Delete `path` if it exists, retrying while a reader holds it open (Windows refuses the delete then).
+
+        @param path the file to delete.
+        @throws PermissionError when the delete still fails after about 0.6 s of retries.
+        """
+        for wait in Files.REPLACE_WAITS_S:
+            try:
+                path.unlink(missing_ok=True)
+                return
+            except PermissionError:
+                time.sleep(wait)
+        path.unlink(missing_ok=True)
+
+    @staticmethod
     def append_line(path: Path, line: str) -> None:
         """Append one line to `path` and force it to the disk.
 
@@ -647,7 +662,13 @@ class Hub:
                     return []
                 time.sleep(POLL_S)
         finally:
-            marker.unlink(missing_ok=True)
+            try:
+                Files.remove(marker)
+            except PermissionError:
+                # A reader held the marker past every retry. The events are already delivered; the marker
+                # turns stale by its age, so the listener still reads as not listening a few seconds later.
+                print(f"AGENTHUB_WARNING listen marker of {me} not removed (held by a reader); it expires by age",
+                      file=sys.stderr)
 
     def _log_size(self) -> int:
         """Size of the event log in bytes, 0 when it does not exist yet."""

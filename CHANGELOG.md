@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.3 — 2026-12-04
+
+A listener could still end with exit code 1 on Windows after it had delivered. Real case: `next` printed its events and
+then failed in its last step, the delete of its listen marker: `PermissionError: [WinError 5] Access is denied:
+'.agenthub/listen-S2'`. Windows refuses to delete a file while another process (`status`, `send`, `watch`, the viewer
+or the guard hook) reads it. The heartbeat write of the marker already allowed for this; the final delete did not.
+
+- The marker delete retries while a reader holds the file, as the atomic rename does.
+- If it still fails, `next` prints `AGENTHUB_WARNING listen marker of NAME not removed` and ends normally. The events
+  are delivered and the cursor moved before this step, so nothing is lost; the marker expires by its age.
+
 ## 0.2.2 — 2026-11-29
 
 A listener could crash on Windows. Real case: an agent's `next` printed an event and then ended with exit code 1:

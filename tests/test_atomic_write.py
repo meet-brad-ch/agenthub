@@ -84,6 +84,63 @@ def test_write_atomic_waits_for_a_reader_that_holds_the_file_open(tmp_path):
     assert leftovers(tmp_path) == []
 
 
+def test_remove_retries_a_refused_delete(tmp_path, monkeypatch):
+    target = tmp_path / "listen-engineer"
+    target.write_text("pid 1\n", encoding="utf-8")
+    real = core.Path.unlink
+    refusals = {"left": 2}
+
+    def flaky(self, missing_ok=False):
+        if refusals["left"] > 0:
+            refusals["left"] -= 1
+            raise PermissionError(5, "Access is denied")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(core.Path, "unlink", flaky)
+    Files.remove(target)
+    assert not target.exists()
+    assert refusals["left"] == 0
+
+
+def test_next_survives_a_marker_delete_that_still_fails(hub, monkeypatch, capsys):
+    # The listener crashed with exit 1 here (WinError 5 in the final marker delete) after it had delivered.
+    hub.send(PostRequest("scientist", "message", "to engineer"))
+    real = core.Path.unlink
+
+    def refuse_marker(self, missing_ok=False):
+        if self.name.startswith(core.LISTEN_PREFIX):
+            raise PermissionError(5, "Access is denied")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(core.Path, "unlink", refuse_marker)
+    monkeypatch.setattr(Files, "REPLACE_WAITS_S", (0.001, 0.001))
+    events = hub.next("engineer", 5, io.StringIO())
+    assert [e.body for e in events] == ["to engineer"]
+    assert "AGENTHUB_WARNING listen marker of engineer not removed" in capsys.readouterr().err
+    assert hub.unread("engineer") == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the refused delete of an open file is Windows behaviour")
+def test_next_removes_its_marker_while_a_reader_holds_it_open(hub, channel):
+    hub.send(PostRequest("scientist", "message", "to engineer"))
+    marker = channel / ".agenthub" / f"{core.LISTEN_PREFIX}engineer"
+    marker.write_text("pid 1\n", encoding="utf-8")
+    opened = threading.Event()
+
+    def reader():
+        with marker.open("r", encoding="utf-8"):
+            opened.set()
+            time.sleep(0.1)
+
+    thread = threading.Thread(target=reader)
+    thread.start()
+    opened.wait(5)
+    events = hub.next("engineer", 5, io.StringIO())   # the delete is refused while the reader holds it
+    thread.join()
+    assert [e.body for e in events] == ["to engineer"]
+    assert not marker.exists()
+
+
 def test_next_survives_a_cursor_write_that_fails_and_delivers_again(hub, channel, monkeypatch, capsys):
     hub.send(PostRequest("scientist", "message", "to engineer"))
     real = Files.write_atomic
