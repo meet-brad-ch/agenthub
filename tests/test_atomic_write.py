@@ -102,6 +102,52 @@ def test_remove_retries_a_refused_delete(tmp_path, monkeypatch):
     assert refusals["left"] == 0
 
 
+def test_read_text_retries_a_refused_open(tmp_path, monkeypatch):
+    target = tmp_path / "cursors.json"
+    target.write_text('{"engineer": 3}', encoding="utf-8")
+    real = core.Path.read_text
+    refusals = {"left": 2}
+
+    def flaky(self, *args, **kwargs):
+        if refusals["left"] > 0:
+            refusals["left"] -= 1
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(core.Path, "read_text", flaky)
+    assert Files.read_text(target) == '{"engineer": 3}'
+    assert refusals["left"] == 0
+
+
+def test_cursors_survive_a_read_while_a_writer_replaces_the_file(hub, monkeypatch):
+    hub.cursors_path.write_text('{"engineer": 5}', encoding="utf-8")
+    real = core.Path.read_text
+    refusals = {"left": 3}
+
+    def flaky(self, *args, **kwargs):
+        if self == hub.cursors_path and refusals["left"] > 0:
+            refusals["left"] -= 1
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(core.Path, "read_text", flaky)
+    assert hub.cursors() == {"engineer": 5}
+    assert refusals["left"] == 0
+
+
+def test_read_text_gives_up_with_the_error(tmp_path, monkeypatch):
+    target = tmp_path / "cursors.json"
+    target.write_text("{}", encoding="utf-8")
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(core.Path, "read_text", refuse)
+    monkeypatch.setattr(Files, "REPLACE_WAITS_S", (0.001, 0.001))
+    with pytest.raises(PermissionError):
+        Files.read_text(target)
+
+
 def test_next_survives_a_marker_delete_that_still_fails(hub, monkeypatch, capsys):
     # The listener crashed with exit 1 here (WinError 5 in the final marker delete) after it had delivered.
     hub.send(PostRequest("scientist", "message", "to engineer"))

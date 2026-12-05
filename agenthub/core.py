@@ -103,6 +103,22 @@ class Files:
         os.replace(source, target)
 
     @staticmethod
+    def read_text(path: Path) -> str:
+        """Read `path` as UTF-8, retrying while a writer replaces it (Windows refuses the open then).
+
+        @param path the file to read.
+        @return the full text of the file.
+        @throws FileNotFoundError when the file does not exist.
+        @throws PermissionError when the read still fails after about 0.6 s of retries.
+        """
+        for wait in Files.REPLACE_WAITS_S:
+            try:
+                return path.read_text(encoding="utf-8")
+            except PermissionError:
+                time.sleep(wait)
+        return path.read_text(encoding="utf-8")
+
+    @staticmethod
     def remove(path: Path) -> None:
         """Delete `path` if it exists, retrying while a reader holds it open (Windows refuses the delete then).
 
@@ -467,7 +483,7 @@ class Hub:
         """Participant name -> id of the last event delivered to it."""
         if not self.cursors_path.exists():
             return {}
-        data = json.loads(self.cursors_path.read_text(encoding="utf-8"))
+        data = json.loads(Files.read_text(self.cursors_path))
         return {str(name): int(event_id) for name, event_id in data.items()}
 
     @staticmethod

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.4 — 2026-12-05
+
+A listener could end with exit code 1 on Windows before it delivered. Real case: `next` failed in its first read of the
+read cursors: `PermissionError: [Errno 13] Permission denied: '.agenthub/cursors.json'`. Windows refuses to open a file
+while another process renames a new copy over it; two agents had sent in the same second. The writes already retried;
+this read did not.
+
+- The read of `cursors.json` retries while a writer replaces the file, as the rename and the delete do.
+- If it still fails after about 0.6 s, the error names the file, as before.
+
 ## 0.2.3 — 2026-12-04
 
 A listener could still end with exit code 1 on Windows after it had delivered. Real case: `next` printed its events and
