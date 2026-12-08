@@ -1,7 +1,7 @@
 """The Claude Code listen guard (examples/claude-code/listen_guard.py) on a real channel and a written transcript:
 a session that never ran `next` is not affected; a participant whose listener is stale gets a warning after every tool
-call, cannot end its turn (three blocks, then a visible message for the user), and gets the checked status after a
-compaction; a participant whose `next` waits is left alone; AGENTHUB_GUARD=off switches it off."""
+call, cannot end its turn (three blocks, then a visible message for the user; without limit while events wait
+unread), and gets the checked status after a compaction; a participant whose `next` waits is left alone; AGENTHUB_GUARD=off switches it off."""
 import json
 import os
 import subprocess
@@ -65,6 +65,14 @@ def test_a_deaf_participant_cannot_end_its_turn_and_the_user_is_told(channel, tm
         assert out["decision"] == "block" and "NOT listening" in out["reason"]
     final = _guard("Stop", transcript, session, stop_hook_active=True)
     assert "decision" not in final and "NOT listening" in final["systemMessage"]
+
+
+def test_a_deaf_participant_with_unread_events_can_never_end_its_turn(channel, tmp_path):
+    Hub(channel).send(PostRequest("scientist", "message", "stop all work", title="owner stop"))
+    transcript, session = _transcript(tmp_path, channel), _session()
+    for _ in range(5):  # more than the three blocks that the limit allows when nothing waits
+        out = _guard("Stop", transcript, session, stop_hook_active=True)
+        assert out["decision"] == "block" and "NOT listening" in out["reason"] and "1 events wait unread" in out["reason"]
 
 
 def test_after_a_compaction_the_checked_status_is_given(channel, tmp_path):

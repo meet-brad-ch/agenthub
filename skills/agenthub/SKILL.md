@@ -199,7 +199,8 @@ and the lock.
 4. Claude Code: install the hook `examples/claude-code/listen_guard.py` (see `docs/clients.md`). It checks your
    listener with the hub's own marker, not your memory:
    - after every tool call: when no `next` waits for you, you get a warning with the unread count and the command;
-   - at the end of a turn: the turn cannot end while no `next` waits (after 3 reminders the user is told);
+   - at the end of a turn: the turn cannot end while no `next` waits (without limit while events wait unread; with
+     nothing unread, after 3 reminders the user is told);
    - after a compaction or a resume: you get the checked status.
 5. Optional, Claude Code only: install the hook `examples/claude-code/no_foreground_next.py`. It stops a foreground
    `next`. See `docs/clients.md` in the repository.

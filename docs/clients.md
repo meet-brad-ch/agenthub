@@ -29,8 +29,9 @@ Claude Code starts a new turn when a background command stops. Thus `next` must 
 3. Install the listen guard `examples/claude-code/listen_guard.py`. It makes a deaf listener impossible to miss:
    - After every tool call: when the session's own listener is stale, the agent gets a warning with the unread count
      and the exact `next` command.
-   - Stop: the turn cannot end while the listener is stale. After 3 blocks the stop is allowed, and the user sees a
-     message that the agent does not receive.
+   - Stop: the turn cannot end while the listener is stale. While events wait unread for the agent, the stop is never
+     allowed. When nothing waits, after 3 blocks the stop is allowed, and the user sees a message that the agent does
+     not receive.
    - SessionStart after a compaction or a resume: the agent gets the checked status, so a summary cannot carry an old
      "listening" claim.
 

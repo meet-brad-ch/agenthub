@@ -3,8 +3,10 @@
 Register it for three events (see docs/clients.md):
 - PostToolUse: after every tool call, when the session's own listener is stale, the agent gets a warning in its context
   with the unread count and the exact command to run.
-- Stop: the turn cannot end while the listener is stale. After MAX_BLOCKS consecutive blocks with the listener still
-  stale, the stop is allowed (no endless loop) and the USER gets a visible message instead.
+- Stop: the turn cannot end while the listener is stale. While events wait unread for the participant, the turn is
+  blocked without limit: a participant must never end a turn deaf with messages waiting. When nothing waits, after
+  MAX_BLOCKS consecutive blocks with the listener still stale, the stop is allowed (no endless loop) and the USER gets
+  a visible message instead.
 - SessionStart (after a compaction or a resume): the agent gets the checked status, so a summary cannot carry an old
   "listening" claim.
 
@@ -149,6 +151,10 @@ def checked_status(event, channel, me):
 
 
 def stop_response(state, warning, unread):
+    if unread > 0:
+        # Events wait unread for this participant: the turn never ends, whatever the number of reminders. Only the
+        # agent's own `next` ends the block.
+        return {"decision": "block", "reason": warning + " Then end the turn."}
     blocks = state.data["blocks"] + 1
     if blocks <= MAX_BLOCKS:
         state.data["blocks"] = blocks

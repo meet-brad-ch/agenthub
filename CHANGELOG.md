@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.5 — 2026-12-07
+
+The Claude Code listen guard let a stop pass after three reminders, also while events waited unread for the participant. Real
+case: an agent ended a turn without a listener and stayed deaf for 14 minutes while five events waited, one of them an order
+for another agent. Whether the three-reminder escape was used in that case is not known; it is the one way in which a deaf
+turn end can pass the guard.
+
+- Stop: while events wait unread for the participant, the turn is blocked without limit. With nothing unread, the limit of
+  three blocks and the message for the user stay as before.
+- New test: a deaf participant with an unread event is blocked on five Stop calls in a row.
+
 ## 0.2.4 — 2026-12-05
 
 A listener could end with exit code 1 on Windows before it delivered. Real case: `next` failed in its first read of the
